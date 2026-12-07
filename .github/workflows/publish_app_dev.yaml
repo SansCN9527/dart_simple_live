@@ -16,14 +16,32 @@ jobs:
         with:
           ref: bccd2ba2e77bc34b3e3a0897f1cb5e0b402afd2b
 
+      # ===== 核心修复：Flutter 3.47.1 -> 3.38.3 =====
+      # media_kit_video 2.0.1 官方 changelog: "fix: flutter 3.38.x crash"
+      # 该修复只覆盖 3.38.x 引擎；3.47.1 太新，纹理注销 bug 未被覆盖。
+      # 降到 3.38.3 与官方验证组合对齐，从引擎侧根治返回闪退。
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.47.1"
+          flutter-version: "3.38.3"
           cache: true
 
       - name: Enable Flutter Desktop
         run: flutter config --enable-windows-desktop
+
+      # 双保险：显式把 media_kit_video 钉在官方修复版 2.0.1
+      - name: Pin media_kit_video to fixed 2.0.1
+        shell: python
+        run: |
+          from pathlib import Path
+          p = Path("simple_live_app/pubspec.yaml")
+          s = p.read_text(encoding="utf-8")
+          if "dependency_overrides:" not in s:
+              s = s.rstrip() + "\n\ndependency_overrides:\n  media_kit_video: 2.0.1\n"
+              p.write_text(s, encoding="utf-8")
+              print("PINNED media_kit_video -> 2.0.1")
+          else:
+              print("dependency_overrides already present, skip")
 
       - name: Restore Packages
         run: |
@@ -32,33 +50,6 @@ jobs:
 
       - name: Install flutter_distributor
         run: dart pub global activate flutter_distributor
-
-      # ===== 崩溃修复补丁：返回直播间时先停播、等纹理释放、再销毁播放器 =====
-      - name: Apply crash fix patch
-        shell: python
-        run: |
-          from pathlib import Path
-          import re
-          p = Path("simple_live_app/lib/modules/live_room/player/player_controller.dart")
-          s = p.read_text(encoding="utf-8")
-          m = re.search(r"(?m)^([ \t]*)await player\.dispose\(\);", s)
-          if not m:
-            raise SystemExit("PATCH: player.dispose() line not found - aborting")
-          ind = m.group(1)
-          lines = [
-              ind + "// [crash-fix] stop playback first so the external texture stops receiving",
-              ind + "// new frames, then let the raster thread settle before disposing the player.",
-              ind + "try {",
-              ind + "  await player.stop();",
-              ind + "  await Future<void>.delayed(const Duration(milliseconds: 350));",
-              ind + "} catch (e) {",
-              ind + "  Log.logPrint(e);",
-              ind + "}",
-          ]
-          block = "\n".join(lines) + "\n"
-          s = s[:m.start()] + block + s[m.start():]
-          p.write_text(s, encoding="utf-8")
-          print("PATCH APPLIED OK")
 
       - name: Build Windows
         env:
