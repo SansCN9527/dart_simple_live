@@ -1,4 +1,5 @@
 name: app-build-action-dev
+
 on:
   workflow_dispatch:
   push:
@@ -14,25 +15,58 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: bccd2ba2e77bc34b3e3a0897f1cb5e0b402afd2b
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.1"
           cache: true
+
       - name: Enable Flutter Desktop
         run: flutter config --enable-windows-desktop
+
       - name: Restore Packages
         run: |
           cd simple_live_app
           flutter pub get
+
       - name: Install flutter_distributor
         run: dart pub global activate flutter_distributor
+
+      # ===== 崩溃修复补丁：返回直播间时先停播、等纹理释放、再销毁播放器 =====
+      - name: Apply crash fix patch
+        shell: python
+        run: |
+          from pathlib import Path
+          import re
+          p = Path("simple_live_app/lib/modules/live_room/player/player_controller.dart")
+          s = p.read_text(encoding="utf-8")
+          m = re.search(r"(?m)^([ \t]*)await player\.dispose\(\);", s)
+          if not m:
+            raise SystemExit("PATCH: player.dispose() line not found - aborting")
+          ind = m.group(1)
+          lines = [
+              ind + "// [crash-fix] stop playback first so the external texture stops receiving",
+              ind + "// new frames, then let the raster thread settle before disposing the player.",
+              ind + "try {",
+              ind + "  await player.stop();",
+              ind + "  await Future<void>.delayed(const Duration(milliseconds: 350));",
+              ind + "} catch (e) {",
+              ind + "  Log.logPrint(e);",
+              ind + "}",
+          ]
+          block = "\n".join(lines) + "\n"
+          s = s[:m.start()] + block + s[m.start():]
+          p.write_text(s, encoding="utf-8")
+          print("PATCH APPLIED OK")
+
       - name: Build Windows
         env:
           _CL_: "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
         run: |
           cd simple_live_app
           flutter_distributor package --platform windows --targets msix,zip --skip-clean
+
       - name: Upload Windows APP to Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -40,4 +74,5 @@ jobs:
           path: |
             simple_live_app/build/dist/*/*.msix
             simple_live_app/build/dist/*/*.zip
-      - run: echo "🍏 Windows job's status is ${{ job.status }}."
+
+      - run: echo "Windows job status is ${{ job.status }}."
